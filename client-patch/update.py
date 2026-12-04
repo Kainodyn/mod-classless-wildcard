@@ -37,8 +37,9 @@ import urllib.error
 import urllib.request
 import zipfile
 
-REPO = "DustinHendrickson/mod-classless-wildcard"
-BRANCH = "main"
+# NamdalNode: our fork and branch, so an update keeps its client changes
+REPO = "Kainodyn/mod-classless-wildcard"
+BRANCH = "classless"
 ZIP_URL = "https://codeload.github.com/%s/zip/refs/heads/%s" % (REPO, BRANCH)
 API_URL = "https://api.github.com/repos/%s/commits/%s" % (REPO, BRANCH)
 USER_AGENT = "ClasslessWildcard-updater"

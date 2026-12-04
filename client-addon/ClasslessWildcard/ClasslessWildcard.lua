@@ -8158,7 +8158,10 @@ end
 -- roll reveal: animated d20 that spins, lights up and bursts into the rolled
 -- ability/talent (Ascension-style level-up moment)
 -- ---------------------------------------------------------------------------
-local SPIN_ATLAS = "Interface\\AddOns\\ClasslessWildcard\\d20_spin"
+-- One upright 256px die, turned continuously by SetDieFrame below. It was a
+-- 16-frame atlas of the same die in 22.5 degree steps (d20_spin.tga), which
+-- juddered, worst at the end of the ease-out. art-source/build_spin_hd.py.
+local SPIN_ATLAS = "Interface\\AddOns\\ClasslessWildcard\\d20_spin_hd"
 ANIM.SPIN_TIME, ANIM.BURST_TIME = 1.6, 0.35
 
 -- frameless, Ascension-style: the die floats over the world on a soft shadow,
@@ -8538,9 +8541,11 @@ local rvAnim = { phase = "idle", t0 = 0, data = nil }
 CW.revealQueue = {}
 CW.revealAnim = rvAnim
 
+-- idx counts sixteenths of a turn, clockwise, and need not be whole: 0 is
+-- upright, 16 a full turn. Kept in the old atlas's frame units so the timing
+-- below reads the same as it did.
 local function SetDieFrame(idx)
-    local col, rowi = idx % 8, math.floor(idx / 8) % 2
-    rvDie:SetTexCoord(col / 8, (col + 1) / 8, rowi / 2, (rowi + 1) / 2)
+    rvFX.Spin(rvDie, -idx / 16 * math.pi * 2)
 end
 
 -- 3.3.5 has no Texture:SetRotation, so a rotation is a rotated QUAD handed to
@@ -9058,11 +9063,11 @@ reveal:SetScript("OnUpdate", function(self, elapsed)
             end
             return
         end
-        -- 48 and not 40: three whole turns of the 16-frame atlas, so the last
-        -- frame before the burst is 15 and the upright 0 set above is the very
-        -- next one. At 40 it ended on 7 and jumping to 0 skipped half a turn.
+        -- 48 sixteenths: three whole turns, so it comes to rest upright and the
+        -- SetDieFrame(0) at the burst does not jump. Not floored: the die turns
+        -- continuously instead of in 22.5 degree steps.
         local e = 1 - (1 - p) * (1 - p)      -- ease-out: fast spin, slows down
-        SetDieFrame(math.floor(e * 48))
+        SetDieFrame(e * 48)
         rvGlow:SetAlpha(p * 0.9)
     elseif rvAnim.phase == "burst" then
         local p = (GetTime() - rvAnim.t0) / ANIM.BURST_TIME
@@ -9207,7 +9212,7 @@ hand.dieLayer:SetAllPoints(hand)
 local handDie = hand.dieLayer:CreateTexture(nil, "OVERLAY")
 handDie:SetWidth(72); handDie:SetHeight(72)
 handDie:SetPoint("CENTER", 0, 0)
-handDie:SetTexture("Interface\\AddOns\\ClasslessWildcard\\d20_spin")
+handDie:SetTexture(SPIN_ATLAS)
 handDie:Hide()
 
 -- A card is the reveal, at the size four of them fit at.
@@ -9533,7 +9538,7 @@ CW.RenderHand = RenderHand
 -- in: bounce on from the left. roll: travel the row, dealing as it goes.
 -- out: carry on past the last card and fade. pop: how long a card takes to
 -- arrive once the die has reached it. lift: how far below its place a card
--- starts. spin: die frames per second (the atlas is 16 frames).
+-- starts. spin: sixteenths of a turn per second (the die turns continuously).
 ANIM.HAND_IN_TIME, ANIM.HAND_ROLL_TIME, ANIM.HAND_OUT_TIME = 0.55, 0.95, 0.30
 ANIM.HAND_POP_TIME, ANIM.HAND_LIFT, ANIM.HAND_BOUNCE, ANIM.HAND_SPIN_RATE = 0.24, 14, 30, 34
 hand:SetScript("OnUpdate", function(self, elapsed)
@@ -9557,9 +9562,8 @@ hand:SetScript("OnUpdate", function(self, elapsed)
         -- one continuous tumble for the whole run, timed rather than counted
         -- per frame so it looks the same at 30fps and at 144
         a.spin = a.spin + (elapsed or 0) * ANIM.HAND_SPIN_RATE
-        local idx = math.floor(a.spin) % 16
-        handDie:SetTexCoord((idx % 8) / 8, (idx % 8 + 1) / 8,
-                            math.floor(idx / 8) / 2, (math.floor(idx / 8) + 1) / 2)
+        -- a.spin counts sixteenths of a turn; turned continuously, as the reveal's die
+        rvFX.Spin(handDie, -(a.spin % 16) / 16 * math.pi * 2)
     end
 
     if a.phase == "in" then
