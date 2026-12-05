@@ -43,6 +43,7 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include <algorithm>
+#include <cstring>
 #include <set>
 
 using namespace ClasslessWildcard;
@@ -59,10 +60,75 @@ namespace
         return "Unknown";
     }
 
+    // The roll being dealt on this thread, whose learned-spell packets and
+    // chat lines wait for its reveal. Per thread, because every map thread
+    // levels its own players; the packets are sent synchronously from inside
+    // the grant, on the same thread.
+    thread_local CharState::HeldReveal* t_heldReveal = nullptr;
+    thread_local ObjectGuid t_heldRevealGuid;
+
     void Msg(Player* player, std::string const& text)
     {
+        if (t_heldReveal && player->GetGUID() == t_heldRevealGuid)
+        {
+            t_heldReveal->msgs.push_back(text);
+            return;
+        }
         ChatHandler(player->GetSession()).SendSysMessage(std::string(MSG_PREFIX) + text);
     }
+
+    // Holds what one roll teaches until its reveal lands, so "You have learned
+    // ..." does not tell the player in chat what the die is still spinning
+    // for. The spell is learned and saved at once; only the client hears of it
+    // later. A no-op when the roll has no reveal, or inside another hold.
+    class RevealHold
+    {
+    public:
+        RevealHold(Player* player, CharState& st, bool active) : _player(player), _st(st)
+        {
+            if (!active || t_heldReveal || !player->IsInWorld())
+                return;
+            if (st.heldReveals.empty())
+                st.heldRevealWait = 0;
+            st.heldReveals.emplace_back();
+            _index = st.heldReveals.size() - 1;
+            _active = true;
+            t_heldReveal = &st.heldReveals.back();
+            t_heldRevealGuid = player->GetGUID();
+        }
+        ~RevealHold()
+        {
+            if (!_active)
+                return;
+            t_heldReveal = nullptr;
+            t_heldRevealGuid.Clear();
+            // nothing will acknowledge a roll that sent no reveal
+            if (!_st.heldReveals[_index].revealSent)
+            {
+                CharState::HeldReveal orphan = std::move(_st.heldReveals[_index]);
+                _st.heldReveals.erase(_st.heldReveals.begin() + _index);
+                for (CharState::HeldPacket const& h : orphan.packets)
+                {
+                    WorldPacket data(h.opcode, h.bytes.size());
+                    if (!h.bytes.empty())
+                        data.append(h.bytes.data(), h.bytes.size());
+                    _player->SendDirectMessage(&data);
+                }
+                for (std::string const& m : orphan.msgs)
+                    Msg(_player, m);
+            }
+        }
+        void RevealSent()
+        {
+            if (_active)
+                _st.heldReveals[_index].revealSent = true;
+        }
+    private:
+        Player* _player;
+        CharState& _st;
+        size_t _index = 0;
+        bool _active = false;
+    };
 
     // Does this level teach rank i of the line? Rank 1 always, the rest at their
     // level. A line with low ranks teaches them only until its first stock rank
@@ -6303,6 +6369,125 @@ bool ClasslessMgr::IsSendingClientSpellMods()
     return sendingClientSpellMods;
 }
 
+bool ClasslessMgr::HoldRevealPacket(WorldSession* session, WorldPacket const& packet)
+{
+    if (!t_heldReveal || !session)
+        return false;
+    uint16 const opcode = packet.GetOpcode();
+    if (opcode != SMSG_LEARNED_SPELL && opcode != SMSG_SUPERCEDED_SPELL)
+        return false;
+    Player* player = session->GetPlayer();
+    if (!player || player->GetGUID() != t_heldRevealGuid)
+        return false;
+    CharState::HeldPacket held;
+    held.opcode = opcode;
+    if (packet.size())
+        held.bytes.assign(packet.contents(), packet.contents() + packet.size());
+    t_heldReveal->packets.push_back(std::move(held));
+    return true;
+}
+
+void ClasslessMgr::ReleaseHeldReveal(Player* player)
+{
+    CharState* st = FindState(player);
+    if (!st || st->heldReveals.empty() || t_heldReveal)
+        return;
+    CharState::HeldReveal batch = std::move(st->heldReveals.front());
+    st->heldReveals.erase(st->heldReveals.begin());
+    st->heldRevealWait = 0;
+
+    // Sent as the grant sent them, minus any spell the Hero no longer has: a
+    // sweep inside the same grant can take a spell straight back, and its
+    // SMSG_REMOVED_SPELL already went out, so its "learned" must not follow.
+    std::vector<uint32> learned;
+    for (CharState::HeldPacket const& h : batch.packets)
+    {
+        uint32 spellId = 0;
+        if (h.opcode == SMSG_LEARNED_SPELL && h.bytes.size() >= 4)
+            std::memcpy(&spellId, h.bytes.data(), 4);
+        else if (h.opcode == SMSG_SUPERCEDED_SPELL && h.bytes.size() >= 8)
+            std::memcpy(&spellId, h.bytes.data() + 4, 4);
+        if (!spellId || !player->HasSpell(spellId))
+            continue;
+        WorldPacket data(h.opcode, h.bytes.size());
+        data.append(h.bytes.data(), h.bytes.size());
+        player->SendDirectMessage(&data);
+        if (h.opcode == SMSG_LEARNED_SPELL)
+            learned.push_back(spellId);
+    }
+    for (std::string const& m : batch.msgs)
+        Msg(player, m);
+    PlaceOnActionBar(player, learned);
+}
+
+void ClasslessMgr::TickHeldReveals(Player* player, CharState& st, uint32 diff)
+{
+    if (st.heldReveals.empty())
+        return;
+    // The addon says when a reveal lands. Without the addon, or when it drops
+    // a reveal, nothing would ever say so: a minute at the head of the queue
+    // is longer than any reveal the player is still looking at.
+    constexpr uint32 HELD_REVEAL_TIMEOUT = 60 * IN_MILLISECONDS;
+    st.heldRevealWait += diff;
+    if (st.heldRevealWait >= HELD_REVEAL_TIMEOUT)
+        ReleaseHeldReveal(player);
+}
+
+void ClasslessMgr::PlaceOnActionBar(Player* player, std::vector<uint32> const& spells)
+{
+    // the main bar first, then the bottom-left and bottom-right bars
+    static std::array<uint8, 36> const order = []
+    {
+        std::array<uint8, 36> o{};
+        for (uint8 i = 0; i < 12; ++i)
+        {
+            o[i] = i;
+            o[12 + i] = 60 + i;
+            o[24 + i] = 48 + i;
+        }
+        return o;
+    }();
+
+    auto chainOf = [](uint32 spellId) { return sSpellMgr->GetFirstSpellInChain(spellId); };
+
+    // one button per spell chain, for its highest rank the roll taught
+    std::map<uint32, uint32> best;
+    for (uint32 spellId : spells)
+    {
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+        if (!info || info->IsPassive() || info->HasAttribute(SPELL_ATTR0_DO_NOT_DISPLAY))
+            continue;
+        if (!player->HasSpell(spellId))
+            continue;
+        uint32& slot = best[chainOf(spellId)];
+        if (!slot || sSpellMgr->GetSpellRank(spellId) > sSpellMgr->GetSpellRank(slot))
+            slot = spellId;
+    }
+    if (best.empty())
+        return;
+
+    // a chain already on a button stays where the player put it
+    for (uint8 b = 0; b < MAX_ACTION_BUTTONS; ++b)
+        if (ActionButton const* ab = player->GetActionButton(b))
+            if (ab->GetType() == ACTION_BUTTON_SPELL)
+                best.erase(chainOf(ab->GetAction()));
+
+    bool placed = false;
+    size_t next = 0;
+    for (auto const& [chain, spellId] : best)
+    {
+        while (next < order.size() && player->GetActionButton(order[next]))
+            ++next;
+        if (next >= order.size())
+            break;
+        if (player->addActionButton(order[next], spellId, ACTION_BUTTON_SPELL))
+            placed = true;
+        ++next;
+    }
+    if (placed)
+        player->SendInitialActionButtons();
+}
+
 void ClasslessMgr::QueueClientSpellModSync(Player* player)
 {
     CharState* st = FindState(player);
@@ -8477,6 +8662,9 @@ uint32 ClasslessMgr::RollAbility(Player* player, GrantSource source)
     if (!chosen)
         return 0;
 
+    // the client hears of the spell when its reveal lands, not before
+    RevealHold hold(player, st, !_revealSuppress);
+
     if (synergy)
     {
         st.pity = 0;
@@ -8503,8 +8691,11 @@ uint32 ClasslessMgr::RollAbility(Player* player, GrantSource source)
     // four places and read in none, which left Rebirth firing a popup per
     // ability and the starting hand relying on the addon to throw them away.
     if (!_revealSuppress)
+    {
         PushAddon(player, Acore::StringFormat("RV|A|{}|{}|{}",
             chosen->firstSpellId, uint32(chosen->rarity), synergy ? 1 : 0));
+        hold.RevealSent();
+    }
     return chosen->firstSpellId;
 }
 
@@ -8631,6 +8822,8 @@ uint32 ClasslessMgr::RollTalent(Player* player)
         if (!chosen)
             return lastGranted;
 
+        RevealHold hold(player, st, !_revealSuppress);
+
         if (synergy)
         {
             st.pity = 0;
@@ -8649,11 +8842,14 @@ uint32 ClasslessMgr::RollTalent(Player* player)
         GrantTalentRankInternal(player, *chosen, newRank);
         lastGranted = chosen->talentId;
         if (!_revealSuppress)
+        {
             // field 8 is the talent's maximum rank: the reveal needs it to know
             // whether this one still has a rank left to stake scrolls on
             PushAddon(player, Acore::StringFormat("RV|T|{}|{}|{}|{}|{}|{}",
                 chosen->talentId, chosen->rankSpells[newRank - 1], uint32(shown),
                 uint32(newRank), synergy ? 1 : 0, uint32(chosen->maxRank)));
+            hold.RevealSent();
+        }
     }
 
     SaveState(player);
@@ -8737,11 +8933,15 @@ bool ClasslessMgr::Reroll(Player* player, bool isTalent, uint32 entry, std::stri
             uint8 const newRank = RollTalentRank(*t, heldRank);
             if (newRank)
             {
+                RevealHold hold(player, st, !_revealSuppress);
                 GrantTalentRankInternal(player, *t, newRank);
                 if (!_revealSuppress)
+                {
                     PushAddon(player, Acore::StringFormat("RV|T|{}|{}|{}|{}|0|{}",
                         t->talentId, t->rankSpells[newRank - 1],
                         uint32(RankRarity(*t, newRank)), uint32(newRank), uint32(t->maxRank)));
+                    hold.RevealSent();
+                }
                 Msg(player, Acore::StringFormat("{} rises to rank {} of {}.",
                     SpellName(t->rankSpells[0]), uint32(newRank), uint32(t->maxRank)));
                 PruneCompanions(player);

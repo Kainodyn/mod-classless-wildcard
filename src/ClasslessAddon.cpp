@@ -918,6 +918,9 @@ namespace
             st.runeAcc = 1000;   // so runic power is due immediately, not in a second
             st.lastRuneOwn = -1; // and work out from scratch whether to draw it at all
         }
+        else if (cmd == "RVD")
+            // the reveal of the oldest roll has landed: the client may hear of it now
+            sClasslessMgr->ReleaseHeldReveal(player);
         else if (cmd == "ABIL")
             SendAbilityPage(player, uint8(argNum(1)), argNum(2), argNum(3), argNum(4), argNum(5));
         else if (cmd == "TABS")

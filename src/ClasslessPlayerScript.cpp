@@ -990,6 +990,8 @@ public:
         if (!state)
             return;
 
+        sClasslessMgr->TickHeldReveals(player, *state, p_time);
+
         {
             CharState& cpSt = *state;
             if (!cpSt.exempt)
@@ -2407,6 +2409,10 @@ public:
     bool CanPacketSend(WorldSession* session, WorldPacket const& packet) override
     {
         uint16 const opcode = packet.GetOpcode();
+        // a roll's "you have learned" waits for its reveal to land
+        if ((opcode == SMSG_LEARNED_SPELL || opcode == SMSG_SUPERCEDED_SPELL)
+            && ClasslessMgr::HoldRevealPacket(session, packet))
+            return false;
         if (opcode != SMSG_SET_FLAT_SPELL_MODIFIER && opcode != SMSG_SET_PCT_SPELL_MODIFIER)
             return true;
         if (ClasslessMgr::IsSendingClientSpellMods() || !sClasslessMgr->cfg.enabled || !session)

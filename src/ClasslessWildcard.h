@@ -522,6 +522,26 @@ namespace ClasslessWildcard
         // 2-second tick only sends when they change. Runtime only.
         std::string armorWeightSent;
 
+        // What a roll taught, held back from the client until its reveal has
+        // landed (ClasslessMgr::ReleaseHeldReveal). One entry per "RV" push,
+        // oldest first, matching the addon's reveal queue. Runtime only: the
+        // spells themselves are learned and saved at once, so a logout loses
+        // nothing but the notice, and the next login sends the whole book.
+        struct HeldPacket
+        {
+            uint16 opcode = 0;
+            std::vector<uint8> bytes;
+        };
+        struct HeldReveal
+        {
+            std::vector<HeldPacket> packets;   // SMSG_LEARNED_SPELL / SMSG_SUPERCEDED_SPELL
+            std::vector<std::string> msgs;     // the module's own chat lines
+            bool revealSent = false;           // an "RV" went out for it
+        };
+        std::vector<HeldReveal> heldReveals;
+        // ms the oldest held reveal has waited at the head of the queue
+        uint32 heldRevealWait = 0;
+
         bool loaded = false;
     };
 

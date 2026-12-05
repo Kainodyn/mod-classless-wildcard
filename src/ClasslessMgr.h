@@ -21,6 +21,8 @@
 #include <mutex>
 
 class Player;
+class WorldPacket;
+class WorldSession;
 class Creature;
 class Unit;
 struct Position;
@@ -471,6 +473,16 @@ public:
     void QueueClientSpellModSync(Player* player);
     // true while SyncClientSpellMods is sending, so its own packets pass
     static bool IsSendingClientSpellMods();
+    // A roll's learned-spell packets wait for its reveal: true when this one
+    // was taken into the open hold, so the caller must not send it now.
+    static bool HoldRevealPacket(WorldSession* session, WorldPacket const& packet);
+    // The addon's reveal landed ("RVD"), or the hold waited too long: send
+    // the oldest held roll's packets and lines, and put its spells on the bar.
+    void ReleaseHeldReveal(Player* player);
+    void TickHeldReveals(Player* player, ClasslessWildcard::CharState& st, uint32 diff);
+    // New spells onto the first free action button (main bar, then the
+    // bottom-left and bottom-right bars). Passives and lower ranks are skipped.
+    void PlaceOnActionBar(Player* player, std::vector<uint32> const& spells);
     void SaveState(Player* player);          // persist scalar state row
     void AnnounceState(Player* player);      // login summary line
     uint32 AbilityCost(ClasslessWildcard::AbilityEntry const& e) const;

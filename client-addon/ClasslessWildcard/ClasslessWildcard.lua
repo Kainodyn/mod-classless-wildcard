@@ -8804,9 +8804,20 @@ end
 
 CW.revealFX = rvFX   -- exposed for tests
 
+-- The server holds back what a roll taught ("You have learned ...", the new
+-- spell itself) until its reveal lands, so chat does not give the result away
+-- while the die still spins. One "RVD" per real reveal, oldest first, when
+-- it lands or when it is dropped unshown; a preview owes the server nothing.
+function CW.AckReveal(d)
+    if not d or d.test or d.acked then return end
+    d.acked = true
+    Send("RVD")
+end
+
 local function ShowResult()
     local d = rvAnim.data
     rvAnim.phase = "shown"
+    CW.AckReveal(d)
     local rgb = RARITY_RGB[d.rarity or 0] or RARITY_RGB[0]
     local fx = rvFX.Tier(d.rarity)
     -- a legendary sits in a brighter pool of its own colour than a common does
@@ -8960,7 +8971,10 @@ local function NextReveal()
 end
 
 function CW.EnqueueReveal(d)
-    if CW.suppressReveals or CW.pendingHand then return end
+    if CW.suppressReveals or CW.pendingHand then
+        CW.AckReveal(d)
+        return
+    end
     -- A reroll we asked for replaces the reveal being rerolled, in place. It
     -- must NOT go to the back of the queue: on a level that rolled both a
     -- talent and an ability, queueing it made an unrelated reveal appear
@@ -9671,6 +9685,8 @@ hand:SetScript("OnShow", function()
     ClasslessWildcardCharDB.handSeen = true   -- opened by any route: don't auto-open again
     CW.suppressReveals = true -- the hand shows results directly, no popups
     -- kill any reveal that slipped in before the hand opened
+    if reveal:IsShown() then CW.AckReveal(CW.revealAnim.data) end
+    for _, queued in ipairs(CW.revealQueue) do CW.AckReveal(queued) end
     CW.revealQueue = {}
     if reveal:IsShown() then reveal:Hide() end
     CW.revealAnim.phase = "idle"
