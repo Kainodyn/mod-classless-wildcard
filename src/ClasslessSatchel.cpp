@@ -17,8 +17,8 @@
  *
  *  - Armour class: the most equipped pieces among head, shoulders, chest,
  *    waist, legs, feet, wrists and hands; ties go to the higher total item
- *    level. A satchel without that class (no plate before level 40) gives the
- *    nearest class beneath it. Nothing worn keeps the random roll.
+ *    level. A satchel without that class (the two lowest, for levels 5-34, have
+ *    no plate pieces) gives the nearest class beneath it. Nothing worn keeps the random roll.
  *  - Suffix: each suffix the item can carry is scored by its stats weighted by
  *    the allocation, the best wins (ties at random). Secondary stats count for
  *    the primary they go with: attack power for Strength and Agility, spell
