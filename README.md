@@ -218,7 +218,8 @@ with your build on the right. Lock or reroll anything you own from the same wind
   `gen_forged_spells.py`), and each can be set in the conf (`ArmorWeight.Plate.CastSpeed` and so
   on). `ArmorWeight.Enable = 0` turns it off.
 - **Every item for every Hero.** Class armour sets, all 353 glyphs, rogue poisons, soul bags,
-  quivers and relics. Sons of Hodir satchels give a random armour type.
+  quivers and relics. Sons of Hodir satchels give the armour type you wear most of, with the
+  suffix that best fits your stat allocation (`src/ClasslessSatchel.cpp`).
 - **Shaman totems can be destroyed.** No spell needs the Earth, Fire, Water or Air Totem, so
   each can be thrown away like any other item. Keep all four to trade them in for the relic from
   *Relic of the Earthen Ring* (level 30), which counts as all four and takes one slot instead of

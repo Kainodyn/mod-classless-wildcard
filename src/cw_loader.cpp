@@ -19,6 +19,7 @@ void AddClasslessNpcScripts();
 void AddClasslessCommandScripts();
 void AddClasslessAddonScripts();
 void AddClasslessLootScripts();
+void AddClasslessSatchelScripts();
 void AddClasslessForgedScripts();
 void AddClasslessChallengeScripts();
 
@@ -31,6 +32,7 @@ void Addmod_classless_wildcardScripts()
     AddClasslessCommandScripts();
     AddClasslessAddonScripts();
     AddClasslessLootScripts();
+    AddClasslessSatchelScripts();
     AddClasslessForgedScripts();
     AddClasslessChallengeScripts();
 }
